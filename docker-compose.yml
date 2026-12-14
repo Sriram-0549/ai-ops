@@ -1,0 +1,76 @@
+name: nexus-ai
+
+x-backend-env: &backend-env
+  NEXUS_ENV: production
+  NEXUS_JWT_SECRET_KEY: ${NEXUS_JWT_SECRET_KEY:?set it in .env}
+  NEXUS_MASTER_ENCRYPTION_KEY: ${NEXUS_MASTER_ENCRYPTION_KEY:?set it in .env}
+  NEXUS_CORS_ORIGINS: http://localhost:8080
+  DATABASE_URL: postgresql+asyncpg://nexus_user:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/nexus_ai
+  REDIS_URL: redis://redis:6379/0
+  AI_PROVIDER: ${AI_PROVIDER:-}
+  AI_MODEL: ${AI_MODEL:-}
+  AI_API_KEY: ${AI_API_KEY:-}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: nexus_ai
+      POSTGRES_USER: nexus_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U nexus_user -d nexus_ai"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Creates the database tables, then exits
+  migrate:
+    build: ./backend
+    image: nexus-backend:v1
+    command: ["alembic", "upgrade", "head"]
+    environment: *backend-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    image: nexus-backend:v1
+    pull_policy: never
+    environment: *backend-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    image: nexus-frontend:v1
+    ports:
+      - "8082:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
